@@ -48,6 +48,7 @@ export function AlarmTable({ rows, highlighted, unacked, onAck, onSelect }: Alar
           return (
             <tr
               key={r.id}
+              data-alarm-id={r.id}
               onClick={() => onSelect(r)}
               className={`group cursor-pointer transition-colors duration-200 [&>td]:border-b [&>td]:border-slate-900/[0.05] ${
                 hl

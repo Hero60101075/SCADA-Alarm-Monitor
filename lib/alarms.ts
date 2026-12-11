@@ -1,6 +1,6 @@
 import "server-only";
 import { getSupabaseServer, isMockMode } from "./supabase-server";
-import { mockAll, mockDelete, mockInsert, mockRecipients } from "./mock-store";
+import { mockAll, mockDelete, mockDeleteByModel, mockInsert, mockInsertAnalyzed, mockRecipients } from "./mock-store";
 import { maskEmail, maskLineUserId } from "./mask";
 import {
   SEVERITIES,
@@ -11,6 +11,7 @@ import {
   type NewScadaEvent,
   type Severity,
   type SeverityFilter,
+  type SimulatedAlarm,
   type TodaySummary,
 } from "./types";
 
@@ -281,4 +282,48 @@ export async function deleteScadaEvent(id: string): Promise<boolean> {
   const { data, error } = await sb.from("scada_events").delete().eq("id", id).select("id");
   if (error) fail("ลบ alarm ไม่สำเร็จ", error);
   return (data ?? []).length > 0;
+}
+
+/* ---------- alarm จำลองจากหน้า /sld (ไม่เรียก Make) ---------- */
+
+export const SLD_AI_MODEL = "simulated-sld";
+
+/**
+ * บันทึก alarm จำลองพร้อมผลวิเคราะห์ ผ่านฟังก์ชัน insert_simulated_alarms
+ * ซึ่งปิด webhook ชั่วคราวภายใน transaction → ไม่เรียก Make / AI ไม่ส่ง Gmail / LINE
+ * ต้องรัน supabase/sld_simulated_alarms.sql ก่อน
+ */
+/** คืน id ที่บันทึก เรียงตามลำดับของ rows */
+export async function insertSimulatedAlarms(rows: SimulatedAlarm[]): Promise<string[]> {
+  if (rows.length === 0) return [];
+  if (isMockMode()) return rows.map((r) => mockInsertAnalyzed(r, SLD_AI_MODEL));
+  const sb = getSupabaseServer();
+  const { data, error } = await sb.rpc("insert_simulated_alarms", { p_alarms: rows });
+  if (error) {
+    // ฟังก์ชันยังไม่ถูกสร้าง
+    if (error.code === "PGRST202" || error.code === "42883") {
+      fail("ยังไม่ได้ติดตั้งฟังก์ชันในฐานข้อมูล — รัน supabase/sld_simulated_alarms.sql ใน Supabase SQL Editor ก่อน", error);
+    }
+    fail("ส่ง alarm จำลองไป Dashboard ไม่สำเร็จ", error);
+  }
+  return Array.isArray(data) ? data.map((v) => String(v)) : [];
+}
+
+/** ลบ alarm จำลองจากหน้า /sld ทั้งหมด (การลบไม่เรียก Make — webhook ตั้งไว้เฉพาะ INSERT) */
+export async function deleteSimulatedAlarms(): Promise<number> {
+  if (isMockMode()) return mockDeleteByModel(SLD_AI_MODEL);
+  const sb = getSupabaseServer();
+  let total = 0;
+  // ทีละไม่เกิน 500 แถว กัน URL ของ .in() ยาวเกิน
+  for (let round = 0; round < 20; round++) {
+    const { data, error } = await sb.from("alarm_analyses").select("alarm_id").eq("ai_model", SLD_AI_MODEL).limit(500);
+    if (error) fail("ลบ alarm จำลองไม่สำเร็จ", error);
+    const ids = (data ?? []).map((r) => String((r as Record<string, unknown>).alarm_id));
+    if (ids.length === 0) break;
+    const del = await sb.from("scada_events").delete().in("id", ids).select("id");
+    if (del.error) fail("ลบ alarm จำลองไม่สำเร็จ", del.error);
+    total += (del.data ?? []).length;
+    if (ids.length < 500) break;
+  }
+  return total;
 }

@@ -70,3 +70,20 @@ export interface RecentTestRow {
   alarm: AlarmRow;
   recipients: MaskedRecipients;
 }
+
+/** alarm จำลองที่วิเคราะห์เสร็จแล้ว (หน้า /sld) — บันทึกโดยไม่ผ่าน Make / AI */
+export interface SimulatedAlarm {
+  /** HH:MM:SS เวลาไทย */
+  event_time: string;
+  sub: string;
+  point: string;
+  point_type: PointType;
+  value: number;
+  low_th: number | null;
+  high_th: number | null;
+  caption: string;
+  severity: Severity;
+  recommended_action: string;
+  /** ISO = received_at ใน Dashboard */
+  created_at: string;
+}

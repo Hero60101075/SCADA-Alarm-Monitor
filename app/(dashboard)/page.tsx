@@ -4,13 +4,16 @@ import { connection } from "next/server";
 import { AlarmList } from "@/components/AlarmList";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { Filters } from "@/components/Filters";
+import { NewAlarmNotifier } from "@/components/NewAlarmNotifier";
 import { EmptyState, ErrorState, MockBadge } from "@/components/StatePanels";
 import { StickyListHeader } from "@/components/StickyListHeader";
 import { SummaryBar } from "@/components/SummaryBar";
 import { getAcks, type AckInfo } from "@/lib/acks";
+import { ALARM_PARAM } from "@/lib/alarm-focus";
 import { getCurrentUser } from "@/lib/auth";
-import { DataError, LIST_LIMIT, getRecentAlarms, getStations, getTodaySummary, parseFilters } from "@/lib/alarms";
+import { DataError, LIST_LIMIT, getAlarmById, getRecentAlarms, getStations, getTodaySummary, parseFilters } from "@/lib/alarms";
 import { ConfigError, isMockMode } from "@/lib/supabase-server";
+import { uuidSchema } from "@/lib/validation";
 import type { AlarmFilters, AlarmRow, TodaySummary } from "@/lib/types";
 
 export default function DashboardPage({ searchParams }: PageProps<"/">) {
@@ -52,8 +55,10 @@ async function load(filters: AlarmFilters): Promise<LoadResult> {
 
 async function DashboardContent({ searchParams }: { searchParams: PageProps<"/">["searchParams"] }) {
   if (!(await getCurrentUser())) redirect("/login");
-  const filters = parseFilters(await searchParams);
+  const params = await searchParams;
+  const filters = parseFilters(params);
   const result = await load(filters);
+  const focus = await loadFocus(params[ALARM_PARAM]);
   const { fetchedAt } = result;
   const mock = isMockMode();
   const filtered = filters.severities.length > 0 || filters.sub !== null || filters.q !== null;
@@ -78,6 +83,7 @@ async function DashboardContent({ searchParams }: { searchParams: PageProps<"/">
         </ErrorState>
       ) : (
         <>
+          <NewAlarmNotifier rows={result.rows} fetchedAt={fetchedAt} />
           <SummaryBar summary={result.summary} nowIso={fetchedAt} />
 
           {/* overflow-clip (ไม่ใช่ overflow-hidden) เพื่อให้ position: sticky ภายในยังทำงาน */}
@@ -103,13 +109,24 @@ async function DashboardContent({ searchParams }: { searchParams: PageProps<"/">
                 </EmptyState>
               )
             ) : (
-              <AlarmList rows={result.rows} acks={result.acks} />
+              <AlarmList rows={result.rows} acks={result.acks} focus={focus} />
             )}
           </section>
         </>
       )}
     </>
   );
+}
+
+/** alarm ที่ให้เปิดรายละเอียดตั้งแต่โหลดหน้า (?alarm=<uuid> จากหน้าจำลอง /sld) — ไม่พบ/ผิดรูปแบบ = ไม่เปิด */
+async function loadFocus(raw: string | string[] | undefined): Promise<AlarmRow | null> {
+  const id = Array.isArray(raw) ? raw[0] : raw;
+  if (!id || !uuidSchema.safeParse(id).success) return null;
+  try {
+    return await getAlarmById(id);
+  } catch {
+    return null;
+  }
 }
 
 function DashboardSkeleton() {

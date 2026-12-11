@@ -5,6 +5,10 @@
 
 - `/` Dashboard: สรุปจำนวน alarm วันนี้, รายการล่าสุด 50 รายการ, ตัวกรอง, อัปเดตอัตโนมัติทุก 10 วินาที
 - `/test` ทดสอบเพิ่ม alarm (ต้องใส่รหัสผ่าน): ฟอร์ม + preset, dialog ยืนยัน, ติดตามผลแบบ live, ลบรายการทดสอบ
+- `/sld` จำลองเหตุการณ์ Breaker-and-a-half (1 Bay / 2 Bus): แผนภาพเส้นเดี่ยวตรึงไว้ฝั่งซ้าย, เลือก 7 เหตุการณ์ฝั่งขวา
+  (line fault, bus fault, TR fault, breaker failure, SF6 รั่ว, DC ผิดปกติ) แสดง CB ที่ทริปและวงจรที่ยังมีไฟ คลิก CB/DS สั่งงานเองได้
+  alarm ที่เกิดขึ้น**ถูกส่งไปแสดงใน Dashboard** พร้อมผลวิเคราะห์ทันที (`ai_model = simulated-sld`)
+  โดยไม่เรียก Make/AI และไม่ส่ง Gmail/LINE — ต้องรัน `supabase/sld_simulated_alarms.sql` ก่อน (ปิดการส่งได้ด้วย checkbox ในหน้า)
 
 > **ข้อมูลจำลอง:** ข้อมูล alarm และผลวิเคราะห์ที่แสดงในเว็บไซต์นี้เป็นข้อมูลจำลองเพื่อการทดสอบและสาธิตเท่านั้น
 > ไม่ใช่ข้อมูลจริงจากสถานีไฟฟ้า ทุกหน้ามีแถบแจ้งผู้ใช้เรื่องนี้ (`components/DemoNotice.tsx`)
@@ -59,7 +63,7 @@ cp .env.local.example .env.local
 3. **Supabase** → Authentication → URL Configuration
    - Site URL: URL หลักของเว็บ เช่น `https://scada-alarm-monitor.vercel.app`
    - Redirect URLs: เพิ่ม `http://localhost:3000/auth/callback` และ `https://scada-alarm-monitor.vercel.app/auth/callback`
-4. **Supabase** → SQL Editor: รัน `supabase/visit_logs.sql` (บันทึกการเข้าชม) และ `supabase/alarm_submissions.sql` (นับจำนวนครั้งที่ส่งข้อมูล) และ `supabase/alarm_acks.sql` (Acknowledge alarm)
+4. **Supabase** → SQL Editor: รัน `supabase/visit_logs.sql` (บันทึกการเข้าชม) และ `supabase/alarm_submissions.sql` (นับจำนวนครั้งที่ส่งข้อมูล) และ `supabase/alarm_acks.sql` (Acknowledge alarm) และ `supabase/sld_simulated_alarms.sql` (หน้า /sld ส่ง alarm จำลองไป Dashboard)
 5. ใส่ `SUPABASE_PUBLISHABLE_KEY` ใน `.env.local` และใน Vercel → Settings → Environment Variables แล้ว redeploy
 
 การทำงาน
@@ -172,11 +176,14 @@ app/
   auth/callback/route.ts     แลก code จาก Google เป็น session
   auth/visit.ts              บันทึกการเข้าชมลง visit_logs
   admin/visits/page.tsx      หน้าประวัติการเข้าชม (ADMIN เท่านั้น)
+  sld/page.tsx               หน้าจำลอง Breaker-and-a-half (components/sld/, lib/sld/)
+  sld/actions.ts             Server Actions: ส่ง alarm จำลองไป Dashboard (รับเฉพาะ alarm ใน lib/sld/catalog.ts) / ลบ
 proxy.ts                     บังคับ login ทุกหน้า + refresh session
 supabase/visit_logs.sql      SQL สร้างตาราง visit_logs
 supabase/alarm_submissions.sql  SQL สร้างตาราง alarm_submissions (นับการส่งข้อมูล)
 supabase/alarm_acks.sql      SQL สร้างตาราง alarm_acks (Acknowledge ใช้ร่วมกันทุกคน)
 supabase/simulate_alarms.sql จำลอง alarm + ผล AI โดยไม่เรียก Make (ไม่เสีย credit / ไม่ส่งแจ้งเตือน)
+supabase/sld_simulated_alarms.sql  ฟังก์ชัน insert_simulated_alarms สำหรับหน้า /sld (ปิด webhook ภายใน transaction)
 lib/acks.ts                  อ่าน/บันทึกสถานะ acknowledge
 lib/submissions.ts           บันทึก/ดึงประวัติการส่งข้อมูล
 components/
