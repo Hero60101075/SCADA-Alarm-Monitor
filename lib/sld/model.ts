@@ -6,7 +6,7 @@
  *                               │                         │
  *                          LINE NO.1                  TR1 115/22 kV
  */
-import type { PointType, Severity } from "@/lib/types";
+import type { PointType } from "@/lib/types";
 
 export const SUB = "DC1";
 
@@ -27,6 +27,12 @@ export type NodeId =
   | "LINE1" | "REMOTE" | "TR1HV" | "TR1LV" | "LV22";
 
 export type BusId = "BUS1" | "BUS2";
+/** แหล่งจ่าย: BUS1/BUS2 = ระบบ 115 kV ผ่านเบย์อื่น, REMOTE = สถานีปลายสาย LINE NO.1 */
+export type SourceId = BusId | "REMOTE";
+export const SOURCES: readonly SourceId[] = ["BUS1", "BUS2", "REMOTE"];
+
+/** node ที่อยู่ฝั่ง 22 kV */
+export const LV_NODES: ReadonlySet<NodeId> = new Set<NodeId>(["TR1LV", "LV22"]);
 export type FaultLoc = "LINE1" | "TR1HV" | "BUS1" | "BUS2";
 /** ตำแหน่งที่แสดงป้ายรีเลย์/สถานะอุปกรณ์บนแผนภาพ */
 export type TagSlot = "CB1" | "CB2" | "CB3" | "LINE1" | "TR1" | "BUS1" | "BUS2";
@@ -61,34 +67,36 @@ const DS_INTERLOCK: Partial<Record<SwId, SwId[]>> = {
 
 /* ---------- state ---------- */
 
+/**
+ * ข้อมูลดิบของ alarm แบบเดียวกับที่ระบบ SCADA ส่งมา (ตรงกับช่องในฟอร์มหน้า /test)
+ * ไม่มี severity / caption / คำแนะนำ — ส่วนนั้นให้ Make + AI (Gemini) เป็นผู้วิเคราะห์
+ */
 export interface AlarmSpec {
   point: string;
   point_type: PointType;
   value: number;
   low_th?: number | null;
   high_th?: number | null;
-  /** ALARM / OPEN / CLOSE / NORMAL / ABNORMAL / BLOCKED */
-  caption: string;
-  severity: Severity;
-  /** คำแนะนำสำหรับผู้ควบคุม (หลายข้อคั่นด้วย \n) */
-  action: string;
 }
-
-/** สถานะการส่งไป Dashboard: pending = รอส่ง, off = ปิดการส่งไว้ */
-export type PushStatus = "pending" | "sending" | "sent" | "failed" | "off";
 
 export interface SimAlarm extends AlarmSpec {
   id: number;
   /** epoch ms ของเหตุการณ์ (SOE) */
   ts: number;
-  push: PushStatus;
-  /** id ใน Dashboard (scada_events.id) เมื่อส่งสำเร็จ */
-  dbId?: string;
+  /** ที่มา เช่น "Line fault ถาวร · ขั้นที่ 3/6" หรือ "สั่งงานด้วยมือ" */
+  origin?: string;
 }
 
 export interface SimState {
   sw: Record<SwId, boolean>;
-  supply: Record<BusId, boolean>;
+  supply: Record<SourceId, boolean>;
+  /** แรงดันที่ตั้งไว้ของแต่ละแหล่งจ่าย (kV ระดับ 115 kV) */
+  kv: Record<SourceId, number>;
+  /**
+   * ระบบฝั่งสถานีปลายทางเทียบกับระบบของสถานีนี้ (ใช้กับ Check Sync)
+   * angle = มุมเฟสต่าง (องศา) ณ เวลา t0, slip = ความถี่ต่าง (Hz) — มุมหมุนไปตามเวลาเมื่อ slip ≠ 0
+   */
+  remote: { angle: number; slip: number; t0: number };
   fault: FaultLoc | null;
   /** CB ที่สั่งงานไม่ได้ (เช่น SF6 lockout, กลไกค้าง) → เหตุผล */
   locked: Partial<Record<SwId, string>>;
@@ -97,10 +105,17 @@ export interface SimState {
   seq: number;
 }
 
+export const DEFAULT_KV: Record<SourceId, number> = { BUS1: 115.4, BUS2: 115.1, REMOTE: 113.9 };
+
+/** อัตราส่วนหม้อแปลง TR1 (115/22 kV) */
+export const TR_RATIO = 22 / 115;
+
 export function initialState(): SimState {
   return {
     sw: Object.fromEntries(SWITCHES.map((s) => [s, true])) as Record<SwId, boolean>,
-    supply: { BUS1: true, BUS2: true },
+    supply: { BUS1: true, BUS2: true, REMOTE: true },
+    kv: { ...DEFAULT_KV },
+    remote: { angle: 5, slip: 0, t0: 0 },
     fault: null,
     locked: {},
     tags: {},
@@ -109,24 +124,63 @@ export function initialState(): SimState {
   };
 }
 
-/** ชุด node ที่มีไฟ: ไล่จากแหล่งจ่าย (BUS1/BUS2 จากเบย์อื่น และสถานีปลายสาย) ผ่านสวิตช์ที่ปิดอยู่ */
-export function energized(s: Pick<SimState, "sw" | "supply">): Set<NodeId> {
-  const live = new Set<NodeId>(["REMOTE"]);
-  if (s.supply.BUS1) live.add("BUS1");
-  if (s.supply.BUS2) live.add("BUS2");
-  const queue = [...live];
+/** node ที่ต่อถึงจาก start ผ่านสวิตช์ที่ปิดอยู่ (รวม start) */
+function reach(s: Pick<SimState, "sw">, start: NodeId): Set<NodeId> {
+  const seen = new Set<NodeId>([start]);
+  const queue: NodeId[] = [start];
   while (queue.length > 0) {
     const n = queue.pop()!;
     for (const [a, b, sw] of EDGES) {
       if (sw !== null && !s.sw[sw]) continue;
       const next = a === n ? b : b === n ? a : null;
-      if (next && !live.has(next)) {
-        live.add(next);
+      if (next && !seen.has(next)) {
+        seen.add(next);
         queue.push(next);
       }
     }
   }
-  return live;
+  return seen;
+}
+
+/** แหล่งจ่ายที่จ่ายถึงแต่ละ node (ใช้แยก "เกาะ" ของระบบสำหรับ Check Sync) */
+export function sourcesByNode(s: Pick<SimState, "sw" | "supply">): Map<NodeId, Set<SourceId>> {
+  const out = new Map<NodeId, Set<SourceId>>();
+  for (const src of SOURCES) {
+    if (!s.supply[src]) continue;
+    for (const n of reach(s, src)) {
+      if (!out.has(n)) out.set(n, new Set());
+      out.get(n)!.add(src);
+    }
+  }
+  return out;
+}
+
+/** ชุด node ที่มีไฟ: ไล่จากแหล่งจ่าย (BUS1/BUS2 จากเบย์อื่น และสถานีปลายสาย) ผ่านสวิตช์ที่ปิดอยู่ */
+export function energized(s: Pick<SimState, "sw" | "supply">): Set<NodeId> {
+  return new Set(sourcesByNode(s).keys());
+}
+
+/**
+ * แรงดัน (kV) ของ node จากแหล่งจ่ายที่ตั้งไว้ — null = ไม่มีไฟ
+ * node ที่เป็นแหล่งจ่ายเองใช้ค่าของตัวเอง, node อื่นใช้ค่าเฉลี่ยของแหล่งจ่ายในสถานีนี้ (ถ้าไม่มีจึงใช้ฝั่งปลายสาย)
+ * ฝั่ง 22 kV คูณอัตราส่วนหม้อแปลง
+ */
+export function nodeKv(s: Pick<SimState, "kv" | "supply">, srcs: Map<NodeId, Set<SourceId>>, node: NodeId): number | null {
+  const set = srcs.get(node);
+  if (!set || set.size === 0) return null;
+  let kv: number;
+  if ((node === "BUS1" || node === "BUS2" || node === "REMOTE") && set.has(node)) kv = s.kv[node];
+  else {
+    const local = (["BUS1", "BUS2"] as const).filter((b) => set.has(b));
+    kv = local.length > 0 ? local.reduce((t, b) => t + s.kv[b], 0) / local.length : s.kv.REMOTE;
+  }
+  return LV_NODES.has(node) ? kv * TR_RATIO : kv;
+}
+
+/** node สองฝั่งของสวิตช์ [ฝั่ง A, ฝั่ง B] */
+export function switchEnds(sw: SwId): [NodeId, NodeId] {
+  const e = EDGES.find((x) => x[2] === sw)!;
+  return [e[0], e[1]];
 }
 
 /* ---------- scenario ---------- */
@@ -134,7 +188,7 @@ export function energized(s: Pick<SimState, "sw" | "supply">): Set<NodeId> {
 export type Op =
   | { kind: "sw"; sw: SwId; closed: boolean }
   | { kind: "fault"; loc: FaultLoc | null }
-  | { kind: "supply"; bus: BusId; live: boolean }
+  | { kind: "supply"; bus: SourceId; live: boolean }
   | { kind: "lock"; sw: SwId; reason: string | null }
   | { kind: "tag"; slot: TagSlot; label: string | null };
 
@@ -152,6 +206,8 @@ export function applyStep(s: SimState, step: Step, baseTs: number): SimState {
     ...s,
     sw: { ...s.sw },
     supply: { ...s.supply },
+    kv: { ...s.kv },
+    remote: { ...s.remote },
     locked: { ...s.locked },
     tags: { ...s.tags },
   };
@@ -182,7 +238,7 @@ export function applyStep(s: SimState, step: Step, baseTs: number): SimState {
 export function addAlarms(s: SimState, specs: readonly AlarmSpec[], ts: number): SimState {
   if (specs.length === 0) return s;
   let seq = s.seq;
-  const added = specs.map((a, i): SimAlarm => ({ ...a, id: ++seq, ts: ts + i, push: "pending" }));
+  const added = specs.map((a, i): SimAlarm => ({ ...a, id: ++seq, ts: ts + i }));
   return { ...s, seq, alarms: [...s.alarms, ...added] };
 }
 
@@ -190,7 +246,7 @@ export function addAlarms(s: SimState, specs: readonly AlarmSpec[], ts: number):
 
 export function manualToggle(s: SimState, sw: SwId, ts: number): SimState {
   const reason = s.locked[sw];
-  if (reason) return addAlarms(s, [blockedAlarm(sw, reason)], ts);
+  if (reason) return addAlarms(s, [blockedAlarm(sw)], ts);
 
   // DS: CB ที่เกี่ยวข้องต้องเปิด หรือช่วงนั้นต้องไม่มีไฟทั้งสองฝั่ง (เช่นแยก CB ที่ค้างหลังทริปรอบข้างแล้ว)
   const needOpen = DS_INTERLOCK[sw]?.some((cb) => s.sw[cb]) ?? false;
@@ -198,7 +254,7 @@ export function manualToggle(s: SimState, sw: SwId, ts: number): SimState {
 
   const closing = !s.sw[sw];
   let next: SimState = { ...s, sw: { ...s.sw, [sw]: closing } };
-  next = addAlarms(next, [switchAlarm(sw, closing, "INFO", MANUAL_WHY)], ts);
+  next = addAlarms(next, [switchAlarm(sw, closing)], ts);
 
   // สับ CB เข้าหาจุดที่ยังมี fault → รีเลย์ทริปทันที (Switch-On-To-Fault)
   if (closing && isCb(sw) && next.fault && energized(next).has(next.fault)) {
@@ -208,37 +264,34 @@ export function manualToggle(s: SimState, sw: SwId, ts: number): SimState {
   return next;
 }
 
-/* ---------- alarm ของการสั่งงานด้วยมือ (ใช้สร้างรายการที่ server ยอมรับด้วย) ---------- */
+/**
+ * เหตุที่สั่งงานไม่ได้ (แสดงใน faceplate ก่อนสั่ง) หรือ null ถ้าสั่งได้
+ * ถ้าผู้ใช้ยังสั่ง ระบบจะปฏิเสธและเกิด alarm OPERATION BLOCKED / INTERLOCK ตาม manualToggle
+ */
+export function commandBlock(s: SimState, sw: SwId): string | null {
+  const reason = s.locked[sw];
+  if (reason) return `ถูกล็อก: ${reason}`;
+  const need = (DS_INTERLOCK[sw] ?? []).filter((cb) => s.sw[cb]);
+  if (need.length > 0 && !isDead(s, sw)) return `Interlock: ต้องเปิด ${need.map((c) => SW_POINT[c]).join(", ")} ก่อน`;
+  return null;
+}
 
-export const MANUAL_WHY = "สั่งงานโดยผู้ควบคุม";
+/* ---------- alarm ของการสั่งงานด้วยมือ ---------- */
 
 /** CB/DS ที่ผู้ใช้คลิกสั่งงานได้ (CB สถานีปลายทางสั่งจากที่นี่ไม่ได้) */
 export const OPERABLE: readonly SwId[] = SWITCHES.filter((s) => s !== "CBR");
 
-export function blockedAlarm(sw: SwId, reason: string): AlarmSpec {
-  const name = SW_POINT[sw];
-  return {
-    point: `${name} OPERATION BLOCKED`, point_type: "DI", value: 1, caption: "BLOCKED", severity: "WARNING",
-    action: `${name} ถูกบล็อกการสั่งงาน: ${reason}\nแก้ไขสาเหตุและรีเซ็ตก่อนสั่งงานอีกครั้ง`,
-  };
+/** สั่งงานอุปกรณ์ที่ถูกล็อก (เหตุผลแสดงบนแผนภาพ ไม่ได้อยู่ใน alarm) */
+export function blockedAlarm(sw: SwId): AlarmSpec {
+  return { point: `${SW_POINT[sw]} OPERATION BLOCKED`, point_type: "DI", value: 1 };
 }
 
 export function interlockAlarm(sw: SwId): AlarmSpec {
-  const cbs = (DS_INTERLOCK[sw] ?? []).map((c) => SW_POINT[c]).join(", ");
-  return {
-    point: `${SW_POINT[sw]} INTERLOCK`, point_type: "DI", value: 1, caption: "BLOCKED", severity: "INFO",
-    action: `ปลด/สับ DS ขณะมีกระแสไม่ได้\nต้องเปิด ${cbs} ก่อน (หรือช่วงนั้นต้องไม่มีไฟทั้งสองฝั่ง)`,
-  };
+  return { point: `${SW_POINT[sw]} INTERLOCK`, point_type: "DI", value: 1 };
 }
 
 export function sotfAlarms(sw: SwId): AlarmSpec[] {
-  return [
-    {
-      point: `${SW_POINT[sw]} SWITCH ONTO FAULT TRIP`, point_type: "DI", value: 1, caption: "ALARM", severity: "CRITICAL",
-      action: "สับเข้าหาจุดที่ยังมี fault รีเลย์สั่งทริปทันที\nห้ามสับซ้ำจนกว่าจะตรวจสอบและแยกจุด fault ออก",
-    },
-    switchAlarm(sw, false, "CRITICAL", "ทริปโดยรีเลย์ป้องกัน"),
-  ];
+  return [{ point: `${SW_POINT[sw]} SWITCH ONTO FAULT TRIP`, point_type: "DI", value: 1 }, switchAlarm(sw, false)];
 }
 
 /** ทั้งสองฝั่งของสวิตช์ไม่มีไฟ */
@@ -249,14 +302,7 @@ function isDead(s: SimState, sw: SwId): boolean {
   return !live.has(edge[0]) && !live.has(edge[1]);
 }
 
-export function switchAlarm(sw: SwId, closed: boolean, severity: Severity, why: string): AlarmSpec {
-  const name = SW_POINT[sw];
-  return {
-    point: `${name} ${closed ? "CLOSE" : "OPEN"}`,
-    point_type: "ST",
-    value: closed ? 0 : 1,
-    caption: closed ? "CLOSE" : "OPEN",
-    severity,
-    action: `${name} ${closed ? "ปิด (CLOSE)" : "เปิด (OPEN)"} — ${why}`,
-  };
+/** สถานะ CB/DS (ST): OPEN = 1, CLOSE = 0 ตามรูปแบบเดียวกับ preset */
+export function switchAlarm(sw: SwId, closed: boolean): AlarmSpec {
+  return { point: `${SW_POINT[sw]} ${closed ? "CLOSE" : "OPEN"}`, point_type: "ST", value: closed ? 0 : 1 };
 }

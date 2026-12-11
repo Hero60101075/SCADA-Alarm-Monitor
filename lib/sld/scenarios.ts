@@ -11,26 +11,19 @@ export interface Scenario {
   outcome: string;
 }
 
-/* ---------- alarm ที่ใช้บ่อย ---------- */
-
-const tripOpen = (sw: Parameters<typeof switchAlarm>[0], why: string) => switchAlarm(sw, false, "CRITICAL", why);
-const close = (sw: Parameters<typeof switchAlarm>[0], why: string) => switchAlarm(sw, true, "INFO", why);
+/* ---------- alarm ที่ใช้บ่อย (ข้อมูลดิบ ไม่มีผลวิเคราะห์) ---------- */
 
 const line1Relay: AlarmSpec = {
-  point: "LINE NO.1 DISTANCE RELAY OPERATED", point_type: "DI", value: 1, caption: "ALARM", severity: "CRITICAL",
-  action: "ตรวจสอบโซน/เฟสที่ทำงานและระยะทางถึงจุด fault จากรีเลย์\nแจ้งศูนย์ควบคุมระบบและสถานีปลายทาง",
+  point: "LINE NO.1 DISTANCE RELAY OPERATED", point_type: "DI", value: 1,
 };
 const line1Current: AlarmSpec = {
-  point: "LINE NO.1 CURRENT", point_type: "AI", value: 8600, low_th: null, high_th: 2000, caption: "ABNORMAL", severity: "CRITICAL",
-  action: "กระแสลัดวงจรสูงกว่าพิกัดมาก รอรีเลย์ป้องกันตัดวงจร",
+  point: "LINE NO.1 CURRENT", point_type: "AI", value: 8600, low_th: null, high_th: 2000,
 };
 const line1VoltLost: AlarmSpec = {
-  point: "LINE NO.1 VOLTAGE A-C", point_type: "AI", value: 0, low_th: 112000, high_th: 117000, caption: "ABNORMAL", severity: "CRITICAL",
-  action: "สาย LINE NO.1 ไม่มีแรงดัน ตรวจสอบว่า CB ทั้งสองฝั่งเปิดครบ",
+  point: "LINE NO.1 VOLTAGE A-C", point_type: "AI", value: 0, low_th: 112000, high_th: 117000,
 };
 const line1VoltOk: AlarmSpec = {
-  point: "LINE NO.1 VOLTAGE A-C", point_type: "AI", value: 115000, low_th: 112000, high_th: 117000, caption: "NORMAL", severity: "INFO",
-  action: "แรงดันกลับมาปกติ",
+  point: "LINE NO.1 VOLTAGE A-C", point_type: "AI", value: 115000, low_th: 112000, high_th: 117000,
 };
 
 /* ---------- scenarios ---------- */
@@ -62,7 +55,7 @@ export const SCENARIOS: readonly Scenario[] = [
           { kind: "sw", sw: "CB2", closed: false },
           { kind: "sw", sw: "CBR", closed: false },
         ],
-        alarms: [tripOpen("CB1", "ทริปโดย distance relay"), tripOpen("CB2", "ทริปโดย distance relay")],
+        alarms: [switchAlarm("CB1", false), switchAlarm("CB2", false)],
       },
       {
         at: 80,
@@ -80,10 +73,9 @@ export const SCENARIOS: readonly Scenario[] = [
         ],
         alarms: [
           {
-            point: "LINE NO.1 AUTO RECLOSE OPERATED", point_type: "DI", value: 1, caption: "ALARM", severity: "WARNING",
-            action: "ติดตามผลการ reclose ถ้าทริปซ้ำให้ตรวจสอบสายส่ง",
+            point: "LINE NO.1 AUTO RECLOSE OPERATED", point_type: "DI", value: 1,
           },
-          close("CB1", "auto reclose (leader)"),
+          switchAlarm("CB1", true),
         ],
       },
       {
@@ -96,8 +88,8 @@ export const SCENARIOS: readonly Scenario[] = [
         note: "สับ GIS02CB (follower) ตามเข้าไป วงจรกลับสู่สภาพปกติทั้งเบย์",
         ops: [{ kind: "sw", sw: "CB2", closed: true }, { kind: "tag", slot: "LINE1", label: null }],
         alarms: [
-          close("CB2", "auto reclose (follower)"),
-          { ...line1Relay, value: 0, caption: "NORMAL", severity: "INFO", action: "รีเลย์รีเซ็ตแล้ว บันทึกเหตุการณ์และดึง fault record" },
+          switchAlarm("CB2", true),
+          { ...line1Relay, value: 0 },
         ],
       },
     ],
@@ -130,7 +122,7 @@ export const SCENARIOS: readonly Scenario[] = [
           { kind: "sw", sw: "CB2", closed: false },
           { kind: "sw", sw: "CBR", closed: false },
         ],
-        alarms: [tripOpen("CB1", "ทริปโดย distance relay"), tripOpen("CB2", "ทริปโดย distance relay"), line1VoltLost],
+        alarms: [switchAlarm("CB1", false), switchAlarm("CB2", false), line1VoltLost],
       },
       {
         at: 1080,
@@ -138,25 +130,23 @@ export const SCENARIOS: readonly Scenario[] = [
         ops: [{ kind: "tag", slot: "LINE1", label: "79 RECLOSE" }, { kind: "sw", sw: "CB1", closed: true }],
         alarms: [
           {
-            point: "LINE NO.1 AUTO RECLOSE OPERATED", point_type: "DI", value: 1, caption: "ALARM", severity: "WARNING",
-            action: "ติดตามผลการ reclose ถ้าทริปซ้ำให้ตรวจสอบสายส่ง",
+            point: "LINE NO.1 AUTO RECLOSE OPERATED", point_type: "DI", value: 1,
           },
-          close("CB1", "auto reclose (leader)"),
+          switchAlarm("CB1", true),
         ],
       },
       {
         at: 1100,
         note: "รีเลย์เห็น fault ซ้ำ ทริป GIS01CB ทันที",
         ops: [{ kind: "sw", sw: "CB1", closed: false }, { kind: "tag", slot: "LINE1", label: "79 LOCKOUT" }],
-        alarms: [line1Relay, tripOpen("CB1", "ทริปซ้ำหลัง reclose")],
+        alarms: [line1Relay, switchAlarm("CB1", false)],
       },
       {
         at: 1130,
         note: "Auto reclose เข้าสถานะ lockout ไม่สับซ้ำอีก สาย LINE NO.1 ต้องรอทีมลาดตระเวนตรวจสาย (fault ยังอยู่บนสาย)",
         alarms: [
           {
-            point: "LINE NO.1 AUTO RECLOSE LOCKOUT", point_type: "DI", value: 1, caption: "ALARM", severity: "CRITICAL",
-            action: "ห้ามสับ LINE NO.1 ด้วยมือจนกว่าจะตรวจสายเสร็จ\nส่งทีมลาดตระเวนตามระยะ fault ที่รีเลย์ระบุ\nแจ้งศูนย์ควบคุมระบบเพื่อจัดการโหลด",
+            point: "LINE NO.1 AUTO RECLOSE LOCKOUT", point_type: "DI", value: 1,
           },
         ],
       },
@@ -181,8 +171,7 @@ export const SCENARIOS: readonly Scenario[] = [
         ops: [{ kind: "tag", slot: "BUS1", label: "87B TRIP" }],
         alarms: [
           {
-            point: "BUS 1 BUSBAR PROTECTION OPERATED", point_type: "DI", value: 1, caption: "ALARM", severity: "CRITICAL",
-            action: "ตรวจสอบว่า CB ทุกตัวที่ต่อกับ BUS 1 เปิดครบ\nห้ามจ่ายไฟเข้า BUS 1 จนกว่าจะตรวจสอบบัสเสร็จ",
+            point: "BUS 1 BUSBAR PROTECTION OPERATED", point_type: "DI", value: 1,
           },
         ],
       },
@@ -191,10 +180,9 @@ export const SCENARIOS: readonly Scenario[] = [
         note: "ทริป CB ทุกตัวที่ต่อกับ BUS 1 (ในเบย์นี้คือ GIS01CB และ CB ของเบย์อื่นบน BUS 1)",
         ops: [{ kind: "sw", sw: "CB1", closed: false }, { kind: "supply", bus: "BUS1", live: false }],
         alarms: [
-          tripOpen("CB1", "ทริปโดย busbar protection"),
+          switchAlarm("CB1", false),
           {
-            point: "BUS 1 VOLTAGE", point_type: "AI", value: 0, low_th: 112000, high_th: 117000, caption: "ABNORMAL", severity: "CRITICAL",
-            action: "BUS 1 ไม่มีแรงดัน ตรวจสอบโหลดที่ย้ายไปจ่ายจาก BUS 2",
+            point: "BUS 1 VOLTAGE", point_type: "AI", value: 0, low_th: 112000, high_th: 117000,
           },
         ],
       },
@@ -204,8 +192,7 @@ export const SCENARIOS: readonly Scenario[] = [
         ops: [{ kind: "lock", sw: "CB1", reason: "BUS 1 lockout relay (86B) ทำงาน" }, { kind: "tag", slot: "CB1", label: "86B" }],
         alarms: [
           {
-            point: "BUS 1 LOCKOUT RELAY OPERATED", point_type: "DI", value: 1, caption: "ALARM", severity: "CRITICAL",
-            action: "แยก BUS 1 ออก (เปิด DS ฝั่งบัส) ก่อนส่งทีมเข้าตรวจ\nรีเซ็ต 86B หลังซ่อมเสร็จเท่านั้น",
+            point: "BUS 1 LOCKOUT RELAY OPERATED", point_type: "DI", value: 1,
           },
         ],
       },
@@ -230,12 +217,10 @@ export const SCENARIOS: readonly Scenario[] = [
         ops: [{ kind: "tag", slot: "TR1", label: "87T · BUCHHOLZ" }],
         alarms: [
           {
-            point: "TR1 DIFFERENTIAL RELAY OPERATED", point_type: "DI", value: 1, caption: "ALARM", severity: "CRITICAL",
-            action: "fault ภายในหม้อแปลง ห้ามจ่ายไฟเข้า TR1\nเก็บตัวอย่างแก๊ส/น้ำมันวิเคราะห์ (DGA)",
+            point: "TR1 DIFFERENTIAL RELAY OPERATED", point_type: "DI", value: 1,
           },
           {
-            point: "TR1 BUCHHOLZ TRIP", point_type: "DI", value: 1, caption: "ALARM", severity: "CRITICAL",
-            action: "ตรวจสอบแก๊สใน Buchholz relay\nแจ้งทีมบำรุงรักษาหม้อแปลง",
+            point: "TR1 BUCHHOLZ TRIP", point_type: "DI", value: 1,
           },
         ],
       },
@@ -248,12 +233,11 @@ export const SCENARIOS: readonly Scenario[] = [
           { kind: "sw", sw: "CBLV", closed: false },
         ],
         alarms: [
-          tripOpen("CB2", "ทริปโดย 87T"),
-          tripOpen("CB3", "ทริปโดย 87T"),
-          tripOpen("CBLV", "ทริปโดย 87T"),
+          switchAlarm("CB2", false),
+          switchAlarm("CB3", false),
+          switchAlarm("CBLV", false),
           {
-            point: "22KV BUS VOLTAGE", point_type: "AI", value: 0, low_th: 21000, high_th: 23500, caption: "ABNORMAL", severity: "CRITICAL",
-            action: "บัส 22 kV ไม่มีไฟ ย้ายโหลดไปหม้อแปลงตัวอื่น (ถ้ามี)",
+            point: "22KV BUS VOLTAGE", point_type: "AI", value: 0, low_th: 21000, high_th: 23500,
           },
         ],
       },
@@ -264,13 +248,13 @@ export const SCENARIOS: readonly Scenario[] = [
           { kind: "sw", sw: "DST1", closed: false },
           { kind: "lock", sw: "CBLV", reason: "TR1 lockout relay (86T) ทำงาน" },
         ],
-        alarms: [switchAlarm("DST1", false, "INFO", "สั่งงานโดยผู้ควบคุม")],
+        alarms: [switchAlarm("DST1", false)],
       },
       {
         at: 6000,
         note: "Diameter กลับมาครบ LINE NO.1 มีไฟจากทั้ง BUS 1 และ BUS 2 อีกครั้ง",
         ops: [{ kind: "sw", sw: "CB2", closed: true }, { kind: "sw", sw: "CB3", closed: true }],
-        alarms: [close("CB2", "สั่งงานโดยผู้ควบคุม"), close("CB3", "สั่งงานโดยผู้ควบคุม")],
+        alarms: [switchAlarm("CB2", true), switchAlarm("CB3", true)],
       },
     ],
     outcome:
@@ -302,7 +286,7 @@ export const SCENARIOS: readonly Scenario[] = [
           { kind: "sw", sw: "CBR", closed: false },
           { kind: "tag", slot: "CB2", label: "FAIL TO OPEN" },
         ],
-        alarms: [tripOpen("CB1", "ทริปโดย distance relay")],
+        alarms: [switchAlarm("CB1", false)],
       },
       {
         at: 200,
@@ -310,8 +294,7 @@ export const SCENARIOS: readonly Scenario[] = [
         ops: [{ kind: "lock", sw: "CB2", reason: "กลไก GIS02CB ค้าง (breaker failure)" }],
         alarms: [
           {
-            point: "GIS02CB BREAKER FAILURE OPERATED", point_type: "DI", value: 1, caption: "ALARM", severity: "CRITICAL",
-            action: "GIS02CB สั่งเปิดแล้วไม่เปิด ห้ามสั่งงาน GIS02CB\nแยก GIS02CB ออกด้วย DS ทั้งสองฝั่งหลัง CB ข้างเคียงเปิดครบ",
+            point: "GIS02CB BREAKER FAILURE OPERATED", point_type: "DI", value: 1,
           },
         ],
       },
@@ -324,12 +307,11 @@ export const SCENARIOS: readonly Scenario[] = [
           { kind: "fault", loc: null },
         ],
         alarms: [
-          tripOpen("CB3", "ทริปโดย breaker failure"),
-          tripOpen("CBLV", "ทริปโดย breaker failure"),
+          switchAlarm("CB3", false),
+          switchAlarm("CBLV", false),
           line1VoltLost,
           {
-            point: "22KV BUS VOLTAGE", point_type: "AI", value: 0, low_th: 21000, high_th: 23500, caption: "ABNORMAL", severity: "CRITICAL",
-            action: "บัส 22 kV ดับจาก breaker failure\nแยก GIS02CB ออกแล้วสับ GIS03CB เพื่อคืนไฟให้ TR1",
+            point: "22KV BUS VOLTAGE", point_type: "AI", value: 0, low_th: 21000, high_th: 23500,
           },
         ],
       },
@@ -348,8 +330,7 @@ export const SCENARIOS: readonly Scenario[] = [
         note: "ความดันแก๊ส SF6 ใน GIS01CB ค่อยๆ ลดลงจากรอยรั่ว",
         alarms: [
           {
-            point: "GIS01CB SF6 PRESSURE", point_type: "AI", value: 0.58, low_th: 0.6, high_th: 0.75, caption: "ABNORMAL", severity: "WARNING",
-            action: "ติดตามแนวโน้มความดัน SF6\nเตรียมทีมเติมแก๊ส",
+            point: "GIS01CB SF6 PRESSURE", point_type: "AI", value: 0.58, low_th: 0.6, high_th: 0.75,
           },
         ],
       },
@@ -359,8 +340,7 @@ export const SCENARIOS: readonly Scenario[] = [
         ops: [{ kind: "tag", slot: "CB1", label: "LOW GAS 1" }],
         alarms: [
           {
-            point: "GIS01CB LOW GAS STAGE 1", point_type: "DI", value: 1, caption: "ALARM", severity: "WARNING",
-            action: "ส่งทีมตรวจสอบและเติมแก๊ส SF6\nหลีกเลี่ยงการสั่งงาน GIS01CB ถ้าไม่จำเป็น",
+            point: "GIS01CB LOW GAS STAGE 1", point_type: "DI", value: 1,
           },
         ],
       },
@@ -370,8 +350,7 @@ export const SCENARIOS: readonly Scenario[] = [
         ops: [{ kind: "tag", slot: "CB1", label: "LOW GAS 2" }],
         alarms: [
           {
-            point: "GIS01CB LOW GAS STAGE 2", point_type: "DI", value: 1, caption: "ALARM", severity: "CRITICAL",
-            action: "เตรียมแยก GIS01CB ออกจากระบบ\nตรวจว่า LINE NO.1 ยังรับไฟผ่าน GIS02CB ได้",
+            point: "GIS01CB LOW GAS STAGE 2", point_type: "DI", value: 1,
           },
         ],
       },
@@ -385,10 +364,9 @@ export const SCENARIOS: readonly Scenario[] = [
         ],
         alarms: [
           {
-            point: "GIS01CB LOW GAS LOCKOUT OPERATED", point_type: "DI", value: 1, caption: "ALARM", severity: "CRITICAL",
-            action: "ห้ามสั่งงาน GIS01CB\nเปิด DS ทั้งสองฝั่งเพื่อแยก CB ก่อนซ่อม",
+            point: "GIS01CB LOW GAS LOCKOUT OPERATED", point_type: "DI", value: 1,
           },
-          tripOpen("CB1", "เปิดโดย low gas lockout"),
+          switchAlarm("CB1", false),
         ],
       },
       {
@@ -396,8 +374,8 @@ export const SCENARIOS: readonly Scenario[] = [
         note: "ผู้ควบคุมเปิด DS ทั้งสองฝั่งของ GIS01CB เพื่อแยกออกซ่อม",
         ops: [{ kind: "sw", sw: "DS11", closed: false }, { kind: "sw", sw: "DS12", closed: false }],
         alarms: [
-          switchAlarm("DS11", false, "INFO", "แยก GIS01CB ออกซ่อม"),
-          switchAlarm("DS12", false, "INFO", "แยก GIS01CB ออกซ่อม"),
+          switchAlarm("DS11", false),
+          switchAlarm("DS12", false),
         ],
       },
     ],
@@ -415,8 +393,7 @@ export const SCENARIOS: readonly Scenario[] = [
         note: "เกิดการรั่วลงดินในระบบไฟ DC 110 V ของสถานี",
         alarms: [
           {
-            point: "DC EARTH FAULT", point_type: "DI", value: 1, caption: "ALARM", severity: "WARNING",
-            action: "ไล่หาวงจร DC ที่รั่วลงดินทีละวงจร\nถ้ามี earth fault ซ้ำจุดที่สองอาจทำให้ CB ทริปเองหรือทริปไม่ได้",
+            point: "DC EARTH FAULT", point_type: "DI", value: 1,
           },
         ],
       },
@@ -425,8 +402,7 @@ export const SCENARIOS: readonly Scenario[] = [
         note: "Charger ทำงานผิดปกติ แรงดันแบตเตอรี่ลดต่ำกว่าเกณฑ์",
         alarms: [
           {
-            point: "DC 110V BATTERY VOLTAGE", point_type: "AI", value: 101, low_th: 105, high_th: 125, caption: "ABNORMAL", severity: "CRITICAL",
-            action: "ตรวจสอบ battery charger และ AC supply\nเตรียม charger สำรอง — รีเลย์และคอยล์ทริปอาจทำงานไม่ได้",
+            point: "DC 110V BATTERY VOLTAGE", point_type: "AI", value: 101, low_th: 105, high_th: 125,
           },
         ],
       },
@@ -436,8 +412,7 @@ export const SCENARIOS: readonly Scenario[] = [
         ops: [{ kind: "tag", slot: "CB2", label: "TCS FAIL" }],
         alarms: [
           {
-            point: "GIS02CB TRIP CIRCUIT SUPERVISION FAIL", point_type: "DI", value: 1, caption: "ALARM", severity: "CRITICAL",
-            action: "GIS02CB อาจทริปไม่ได้เมื่อเกิด fault\nตรวจสอบฟิวส์/สายไฟวงจรทริปโดยด่วน\nพิจารณาเปิด GIS02CB ไว้ก่อน (ระบบยังจ่ายไฟได้ผ่าน CB อีก 2 ตัว)",
+            point: "GIS02CB TRIP CIRCUIT SUPERVISION FAIL", point_type: "DI", value: 1,
           },
         ],
       },

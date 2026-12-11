@@ -43,8 +43,11 @@ export function NewAlarmToast({
   alarms,
   onSelect,
   selectHint = "คลิกเพื่อดูรายละเอียด",
+  showSeverity = true,
 }: {
   alarms: ToastAlarm[];
+  /** false = แสดงเฉพาะจำนวนและชื่อ point (alarm ที่ยังไม่ผ่านการวิเคราะห์ เช่น จากหน้าจำลอง /sld) */
+  showSeverity?: boolean;
   /** ไปที่ alarm ที่คลิก (popup ปิดเองหลังคลิก) */
   onSelect?: (a: ToastAlarm) => void;
   selectHint?: string;
@@ -63,7 +66,7 @@ export function NewAlarmToast({
     }
   }
 
-  const hasCritical = t.items.some((a) => a.severity === "CRITICAL");
+  const hasCritical = showSeverity && t.items.some((a) => a.severity === "CRITICAL");
 
   useEffect(() => {
     if (!t.open || hover) return;
@@ -71,7 +74,9 @@ export function NewAlarmToast({
     return () => window.clearTimeout(timer);
   }, [t.open, t.version, hover, hasCritical]);
 
-  const sorted = [...t.items].sort((a, b) => RANK[a.severity ?? "PENDING"] - RANK[b.severity ?? "PENDING"]);
+  const sorted = showSeverity
+    ? [...t.items].sort((a, b) => RANK[a.severity ?? "PENDING"] - RANK[b.severity ?? "PENDING"])
+    : t.items;
   const top = sorted[0]?.severity ?? "PENDING";
   const counts = (["CRITICAL", "WARNING", "INFO", "PENDING"] as const)
     .map((k) => ({ k, n: t.items.filter((a) => (a.severity ?? "PENDING") === k).length }))
@@ -96,7 +101,7 @@ export function NewAlarmToast({
             key={t.version}
             onMouseEnter={() => setHover(true)}
             onMouseLeave={() => setHover(false)}
-            className={`toast-in pointer-events-auto rounded-xl border-l-4 bg-white/95 px-4 py-3 shadow-[0_0_0_1px_rgb(15_23_42/0.08),0_18px_40px_-16px_rgb(15_23_42/0.4)] backdrop-blur-md ${ACCENT[top]}`}
+            className={`toast-in pointer-events-auto rounded-xl border-l-4 bg-white/95 px-4 py-3 shadow-[0_0_0_1px_rgb(15_23_42/0.08),0_18px_40px_-16px_rgb(15_23_42/0.4)] backdrop-blur-md ${showSeverity ? ACCENT[top] : "border-l-steel-600"}`}
           >
             <div className="flex items-start gap-2.5">
               <BellRing
@@ -110,6 +115,7 @@ export function NewAlarmToast({
                     {summary}
                     {subs.length > 0 && <span className="ml-1.5 font-normal text-slate-600">· สถานี {subs.join(", ")}</span>}
                   </span>
+                  {showSeverity && (
                   <span className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-slate-700">
                     {counts.map(({ k, n }) => (
                       <span key={k} className="inline-flex items-center gap-1.5">
@@ -118,6 +124,7 @@ export function NewAlarmToast({
                       </span>
                     ))}
                   </span>
+                  )}
                 </SummaryWrap>
                 <ul className="mt-1.5 -mx-1.5 space-y-0.5">
                   {sorted.slice(0, SHOW_MAX).map((a) => (
@@ -129,13 +136,13 @@ export function NewAlarmToast({
                           title={`${a.point} — ${selectHint}`}
                           className="group flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13px] transition-colors duration-150 hover:bg-steel-50"
                         >
-                          <SeverityDot severity={a.severity} className="h-2! w-2!" />
+                          {showSeverity ? <SeverityDot severity={a.severity} className="h-2! w-2!" /> : <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-steel-500" />}
                           <span className="min-w-0 flex-1 truncate font-mono text-slate-900">{a.point}</span>
                           <ChevronRight aria-hidden className="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-steel-700" />
                         </button>
                       ) : (
                         <span className="flex items-center gap-2 px-1.5 py-1 text-[13px]">
-                          <SeverityDot severity={a.severity} className="h-2! w-2!" />
+                          {showSeverity ? <SeverityDot severity={a.severity} className="h-2! w-2!" /> : <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-steel-500" />}
                           <span className="truncate font-mono text-slate-900" title={a.point}>
                             {a.point}
                           </span>

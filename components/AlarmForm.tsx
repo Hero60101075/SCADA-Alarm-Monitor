@@ -2,9 +2,10 @@
 
 import { useEffect, useId, useState, useSyncExternalStore, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { TriangleExclamationPoint } from "lucide-react";
+import { Sparkles, TriangleExclamationPoint } from "lucide-react";
 import { createAlarmAction } from "@/app/test/actions";
 import { PRESETS } from "@/lib/presets";
+import { clearHandoff, parseHandoff, readHandoffRaw, subscribeHandoff, type SldHandoff } from "@/lib/sld/handoff";
 import { POINT_TYPES } from "@/lib/types";
 import { alarmFormSchema, toFieldErrors, type AlarmFormField, type AlarmFormInput, type FieldErrors } from "@/lib/validation";
 import { AnalysisTracker } from "./AnalysisTracker";
@@ -79,6 +80,7 @@ function clearStored(): void {
 
 const noopSubscribe = () => () => {};
 
+
 const COOLDOWN_SEC = 10;
 
 const inputCls =
@@ -114,6 +116,27 @@ export function AlarmForm({ aside, loginEmail = null }: { aside?: ReactNode; log
     }
   }
 
+  // รับ alarm ที่ส่งมาจากหน้าจำลอง /sld (ผ่าน localStorage — แท็บที่เปิดอยู่แล้วก็ได้รับทันที)
+  const handoffRaw = useSyncExternalStore(subscribeHandoff, readHandoffRaw, () => null);
+  const [appliedRaw, setAppliedRaw] = useState<string | null>(null);
+  const [source, setSource] = useState<SldHandoff | null>(null);
+  if (handoffRaw && handoffRaw !== appliedRaw) {
+    setAppliedRaw(handoffRaw);
+    const h = parseHandoff(handoffRaw);
+    if (h) {
+      // เติมเฉพาะข้อมูล alarm ไม่แตะผู้รับแจ้งเตือน และต้องยินยอมใหม่
+      setValues((s) => ({ ...s, ...h.form, consent: false }));
+      setSource(h);
+      setPreset("");
+      setErrors({});
+      setFormError(null);
+    }
+  }
+  // ใช้ครั้งเดียว: เติมแล้วลบทิ้ง
+  useEffect(() => {
+    if (handoffRaw) clearHandoff();
+  }, [handoffRaw]);
+
   useEffect(() => {
     if (cooldown <= 0) return;
     const t = window.setTimeout(() => setCooldown((c) => c - 1), 1000);
@@ -141,6 +164,7 @@ export function AlarmForm({ aside, loginEmail = null }: { aside?: ReactNode; log
 
   const applyPreset = (idx: string) => {
     setPreset(idx);
+    setSource(null);
     if (idx === "") return;
     const p = PRESETS[Number(idx)];
     if (!p) return;
@@ -189,6 +213,7 @@ export function AlarmForm({ aside, loginEmail = null }: { aside?: ReactNode; log
       // ต้องยินยอมใหม่ทุกครั้งที่ส่ง
       setValues((s) => ({ ...s, consent: false }));
       setTracking((t) => ({ id: res.id, run: (t?.run ?? 0) + 1 }));
+      setSource(null);
       router.refresh();
     });
   };
@@ -212,6 +237,30 @@ export function AlarmForm({ aside, loginEmail = null }: { aside?: ReactNode; log
         </div>
 
         <form noValidate onSubmit={onSubmit} className="space-y-4 px-4 py-4">
+          {source && (
+            <div
+              role="status"
+              className="flex flex-wrap items-start gap-x-3 gap-y-1 rounded-lg bg-steel-50 px-3 py-2.5 text-sm text-steel-800 ring-1 ring-steel-200 ring-inset"
+            >
+              <Sparkles aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-steel-600" strokeWidth={1.75} />
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">ข้อมูลจากหน้าจำลอง SLD · {source.origin}</p>
+                <p className="text-xs text-steel-700">ตรวจข้อมูลแล้วกดส่ง — ระดับความรุนแรงและคำแนะนำมาจากการวิเคราะห์ของ AI</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSource(null);
+                  setValues((s) => ({ ...EMPTY, notify_email: s.notify_email, notify_line_user_id: s.notify_line_user_id }));
+                  setErrors({});
+                  setFormError(null);
+                }}
+                className="rounded-md px-2 py-1 text-xs font-medium text-steel-700 hover:bg-white"
+              >
+                ไม่ใช้ข้อมูลนี้
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-x-3 gap-y-3.5 md:grid-cols-6">
             <Field label="เวลา (event_time)" id={fid("event_time")} error={errors.event_time} className="col-span-1 md:col-span-1">
               <input
@@ -343,6 +392,7 @@ export function AlarmForm({ aside, loginEmail = null }: { aside?: ReactNode; log
                 // ล้างเฉพาะข้อมูล alarm ผู้รับที่จำไว้ยังอยู่
                 setValues((s) => ({ ...EMPTY, notify_email: s.notify_email, notify_line_user_id: s.notify_line_user_id }));
                 setPreset("");
+                setSource(null);
                 setErrors({});
                 setFormError(null);
               }}
@@ -370,7 +420,11 @@ export function AlarmForm({ aside, loginEmail = null }: { aside?: ReactNode; log
 
       <div className="min-w-0 space-y-4">
         {tracking && (
-          <AnalysisTracker key={`${tracking.id}-${tracking.run}`} id={tracking.id} onSettled={() => router.refresh()} />
+          <AnalysisTracker
+            key={`${tracking.id}-${tracking.run}`}
+            id={tracking.id}
+            onSettled={() => router.refresh()}
+          />
         )}
         {aside}
       </div>

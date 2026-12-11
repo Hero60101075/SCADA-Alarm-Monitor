@@ -1,88 +1,80 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useReducer, useRef, useState, useTransition, type ReactNode } from "react";
-import {
-  ArrowUpRight,
-  ChevronRight,
-  CircleAlert,
-  CircleCheck,
-  CircleSlash,
-  LoaderCircle,
-  Pause,
-  Play,
-  RotateCcw,
-  StepForward,
-  Trash2,
-  Wrench,
-  Zap,
-} from "lucide-react";
-import { clearSldAlarmsAction, pushSldAlarmsAction } from "@/app/sld/actions";
+import { useEffect, useMemo, useReducer, useState, useTransition, type ReactNode } from "react";
+import { ArrowUpRight, BellRing, ChevronRight, Pause, Play, RotateCcw, Sparkles, StepForward, Trash2, Wrench, Zap } from "lucide-react";
+import { clearSldAlarmsAction } from "@/app/sld/actions";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { NewAlarmToast, type ToastAlarm } from "@/components/NewAlarmToast";
-import { ALARM_PARAM } from "@/lib/alarm-focus";
-import { SeverityBadge } from "@/components/SeverityBadge";
+import { writeHandoff } from "@/lib/sld/handoff";
+import { measure } from "@/lib/sld/measure";
 import {
   SUB,
+  SWITCHES,
   applyStep,
   energized,
   initialState,
-  manualToggle,
-  type NodeId,
-  type PushStatus,
   type SimAlarm,
   type SimState,
+  type SourceId,
   type Step,
   type SwId,
 } from "@/lib/sld/model";
+import { SOURCE_LABEL, operate, setRemoteSync, setSource, setVoltage } from "@/lib/sld/sync";
 import { SCENARIOS, type Scenario } from "@/lib/sld/scenarios";
-import { SLD_COLOR, SingleLineDiagram } from "./SingleLineDiagram";
+import { Faceplate, SourceFaceplate } from "./Faceplate";
+import { HMI_COLOR, SingleLineDiagram } from "./SingleLineDiagram";
 
 /* ---------- state ---------- */
 
 interface DemoState {
   sim: SimState;
-  /** เพิ่มทุกครั้งที่รีเซ็ต — ผลการส่งที่กลับมาหลังรีเซ็ตจะถูกทิ้ง (id ของ alarm เริ่มนับใหม่) */
+  /** เพิ่มทุกครั้งที่รีเซ็ต (id ของ alarm เริ่มนับใหม่) — ใช้ทำ id ของ popup ไม่ให้ซ้ำ */
   gen: number;
+  /** อุปกรณ์ที่เปลี่ยนสถานะแล้วยังไม่ ACK (กะพริบบน HMI) */
+  flash: SwId[];
+  /** alarm ที่ id <= ค่านี้ ACK แล้ว */
+  ackedUpTo: number;
 }
 
 type Action =
   | { type: "reset" }
-  | { type: "step"; step: Step; baseTs: number; send: boolean }
-  | { type: "toggle"; sw: SwId; ts: number; send: boolean }
-  | { type: "push"; gen: number; ids: number[]; status: PushStatus; dbIds?: string[] };
+  | { type: "step"; step: Step; baseTs: number; origin: string }
+  | { type: "toggle"; sw: SwId; ts: number }
+  | { type: "source"; src: SourceId; live: boolean; ts: number }
+  | { type: "remote"; angle: number; slip: number; ts: number }
+  | { type: "kv"; src: SourceId; kv: number; ts: number }
+  | { type: "ack" };
 
-/** alarm ที่เพิ่งเพิ่มเข้ามา: ถ้าปิดการส่งไว้ ให้เป็น "off" */
-function markNew(prev: SimState, next: SimState, send: boolean): SimState {
-  if (send) return next;
-  return { ...next, alarms: next.alarms.map((a) => (a.id > prev.seq ? { ...a, push: "off" } : a)) };
+const initialDemo = (gen: number): DemoState => ({ sim: initialState(), gen, flash: [], ackedUpTo: 0 });
+
+/** ใส่ที่มาให้ alarm ที่เพิ่งเพิ่มเข้ามา และจด CB/DS ที่เปลี่ยนสถานะไว้กะพริบ */
+function advance(s: DemoState, next: SimState, origin: string): DemoState {
+  const prev = s.sim;
+  const changed = SWITCHES.filter((k) => prev.sw[k] !== next.sw[k] && !s.flash.includes(k));
+  return {
+    ...s,
+    flash: changed.length > 0 ? [...s.flash, ...changed] : s.flash,
+    sim: { ...next, alarms: next.alarms.map((a) => (a.id > prev.seq ? { ...a, origin } : a)) },
+  };
 }
 
 function reducer(s: DemoState, a: Action): DemoState {
   switch (a.type) {
     case "reset":
-      return { sim: initialState(), gen: s.gen + 1 };
+      return initialDemo(s.gen + 1);
     case "step":
-      return { ...s, sim: markNew(s.sim, applyStep(s.sim, a.step, a.baseTs), a.send) };
+      return advance(s, applyStep(s.sim, a.step, a.baseTs), a.origin);
     case "toggle":
-      return { ...s, sim: markNew(s.sim, manualToggle(s.sim, a.sw, a.ts), a.send) };
-    case "push": {
-      if (a.gen !== s.gen) return s;
-      // dbIds เรียงตามลำดับเดียวกับ ids
-      const at = new Map(a.ids.map((id, i) => [id, i]));
-      return {
-        ...s,
-        sim: {
-          ...s.sim,
-          alarms: s.sim.alarms.map((x) => {
-            const i = at.get(x.id);
-            if (i === undefined) return x;
-            const dbId = a.dbIds?.[i];
-            return dbId ? { ...x, push: a.status, dbId } : { ...x, push: a.status };
-          }),
-        },
-      };
-    }
+      return advance(s, operate(s.sim, a.sw, a.ts), "สั่งงานด้วยมือ");
+    case "source":
+      return advance(s, setSource(s.sim, a.src, a.live, a.ts), `ตั้งค่าแหล่งจ่าย ${SOURCE_LABEL[a.src]}`);
+    case "kv":
+      return advance(s, setVoltage(s.sim, a.src, a.kv, a.ts), `ตั้งแรงดัน ${SOURCE_LABEL[a.src]}`);
+    case "remote":
+      return { ...s, sim: setRemoteSync(s.sim, a.angle, a.slip, a.ts) };
+    case "ack":
+      return { ...s, flash: [], ackedUpTo: s.sim.seq };
   }
 }
 
@@ -101,18 +93,66 @@ const SPEEDS = [
 ] as const;
 type SpeedId = (typeof SPEEDS)[number]["id"];
 
-/** ชื่อแท็บของ Dashboard ที่เปิดจากหน้านี้ — คลิกครั้งถัดไปใช้แท็บเดิม */
-const DASHBOARD_TAB = "scada-dashboard";
+/** แท็บหน้าทดสอบ (/test) สำหรับส่ง alarm ที่เลือกให้ Make + AI วิเคราะห์ */
+const TEST_TAB = "scada-test";
+
+const HHMM_FMT = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Bangkok",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/**
+ * นำ alarm ไปเติมฟอร์มในหน้า /test (แท็บแยก ใช้แท็บเดิมซ้ำ) — ยังไม่ส่ง
+ * ผู้ใช้ต้องตรวจข้อมูลและกดยืนยันในหน้า /test เอง (ผ่านรหัสผ่าน, dialog ยืนยัน, ล็อก 10 วินาที ตามเดิม)
+ */
+function sendToAiForm(a: SimAlarm) {
+  const ok = writeHandoff({
+    createdAt: Date.now(),
+    origin: a.origin ?? "หน้าจำลอง SLD",
+    form: {
+      event_time: HHMM_FMT.format(a.ts),
+      sub: SUB,
+      point: a.point,
+      point_type: a.point_type,
+      value: String(a.value),
+      low_th: a.low_th == null ? "" : String(a.low_th),
+      high_th: a.high_th == null ? "" : String(a.high_th),
+    },
+  });
+  if (!ok) {
+    window.alert("เบราว์เซอร์ไม่อนุญาตให้บันทึกข้อมูลชั่วคราว (localStorage) จึงส่งข้อมูลไปหน้าทดสอบไม่ได้");
+    return;
+  }
+  window.open("/test", TEST_TAB);
+}
 
 /* ---------- component ---------- */
 
 export function BreakerAndHalfDemo() {
-  const [{ sim, gen }, dispatch] = useReducer(reducer, undefined, () => ({ sim: initialState(), gen: 0 }));
+  const [{ sim, gen, flash, ackedUpTo }, dispatch] = useReducer(reducer, 0, initialDemo);
   const [runner, setRunner] = useState<Runner | null>(null);
   const [speed, setSpeed] = useState<SpeedId>("normal");
-  const [send, setSend] = useState(true);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const live = useMemo(() => energized(sim), [sim]);
+  /** faceplate ที่เปิดอยู่: CB/DS หรือ แหล่งจ่าย (เปิดได้ทีละอัน) */
+  const [selected, setSelected] = useState<{ kind: "sw"; id: SwId } | { kind: "src"; id: SourceId } | null>(null);
+
+  // นาฬิกาของ HMI + จังหวะอัปเดตค่าวัด (ทุก 1 วินาที เหมือนรับค่าจาก RTU)
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    const first = window.setTimeout(() => setNow(Date.now()), 0);
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(id);
+    };
+  }, []);
+  const tick = now === null ? 0 : Math.floor(now / 1000);
+  const meas = useMemo(() => measure(sim, live, tick), [sim, live, tick]);
+  const flashSet = useMemo(() => new Set(flash), [flash]);
+  const unacked = sim.alarms.filter((a) => a.id > ackedUpTo).length + flash.length;
 
   // alarm ที่เพิ่งเกิด → popup ด้านบน (ปรับ state ระหว่าง render เมื่อรายการเปลี่ยน)
   const [toast, setToast] = useState<{ prev: SimAlarm[]; gen: number; lastId: number; fresh: ToastAlarm[] }>(() => ({
@@ -130,7 +170,7 @@ export function BreakerAndHalfDemo() {
       lastId: added.at(-1)?.id ?? lastId,
       fresh:
         added.length > 0
-          ? added.map((a) => ({ id: `${gen}-${a.id}`, point: a.point, sub: SUB, severity: a.severity }))
+          ? added.map((a) => ({ id: `${gen}-${a.id}`, point: a.point, sub: SUB, severity: null }))
           : toast.fresh,
     });
   }
@@ -143,53 +183,19 @@ export function BreakerAndHalfDemo() {
     if (!runner || !runner.playing || runner.next >= runner.scenario.steps.length) return;
     const t = setTimeout(() => playNext(runner), runner.next === 0 ? 400 : gap);
     return () => clearTimeout(t);
-    // playNext ใช้แค่ dispatch / setRunner (คงที่) และ send
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runner, gap, send]);
-
-  // ส่ง alarm ใหม่ไป Dashboard (ทีละชุด ตามลำดับ)
-  const inFlight = useRef(false);
-  // เพิ่มค่าเมื่อส่งเสร็จแต่ละชุด เพื่อให้ตรวจ alarm ที่ค้างอยู่อีกรอบ (เช่น ชุดเก่าจบหลังรีเซ็ต)
-  const [kick, setKick] = useState(0);
-  useEffect(() => {
-    if (inFlight.current) return;
-    const pending = sim.alarms.filter((a) => a.push === "pending").slice(0, 20);
-    if (pending.length === 0) return;
-    inFlight.current = true;
-    const ids = pending.map((a) => a.id);
-    const items = pending.map(({ point, point_type, value, low_th, high_th, caption, severity, action, ts }) => ({
-      ts,
-      alarm: { point, point_type, value, low_th: low_th ?? null, high_th: high_th ?? null, caption, severity, action },
-    }));
-    Promise.resolve()
-      .then(() => dispatch({ type: "push", gen, ids, status: "sending" }))
-      .then(() => pushSldAlarmsAction(items))
-      .then(
-        (res) => {
-          dispatch({ type: "push", gen, ids, status: res.ok ? "sent" : "failed", dbIds: res.ok ? res.ids : undefined });
-          setSendError(res.ok ? null : res.error);
-        },
-        () => {
-          dispatch({ type: "push", gen, ids, status: "failed" });
-          setSendError("เชื่อมต่อ server ไม่สำเร็จ");
-        },
-      )
-      .finally(() => {
-        inFlight.current = false;
-        setKick((k) => k + 1);
-      });
-  }, [sim.alarms, gen, kick]);
+  }, [runner, gap]);
 
   function playNext(r: Runner) {
     const step = r.scenario.steps[r.next];
     if (!step) return;
-    dispatch({ type: "step", step, baseTs: r.baseTs, send });
+    const origin = `${r.scenario.title} · ขั้นที่ ${r.next + 1}/${r.scenario.steps.length}`;
+    dispatch({ type: "step", step, baseTs: r.baseTs, origin });
     setRunner({ ...r, next: r.next + 1 });
   }
 
   function start(scenario: Scenario) {
     dispatch({ type: "reset" });
-    // ให้ขั้นสุดท้ายตรงกับ "ตอนนี้" — เวลาเหตุการณ์ที่ส่งไป Dashboard จะไม่อยู่ในอนาคต
+    // ให้ขั้นสุดท้ายตรงกับ "ตอนนี้" — เวลาเหตุการณ์ที่นำไปกรอกฟอร์มจะไม่อยู่ในอนาคต
     const last = scenario.steps.at(-1)?.at ?? 0;
     setRunner({ scenario, next: 0, baseTs: Date.now() - last, playing: true });
   }
@@ -199,71 +205,158 @@ export function BreakerAndHalfDemo() {
     setRunner(null);
   }
 
-  /** คลิก popup: เปิด alarm ใน Dashboard แท็บแยก (ใช้แท็บเดิมซ้ำ) ให้ตัวจำลองในแท็บนี้เล่นต่อได้ */
-  function openInDashboard(t: ToastAlarm) {
+  /** คลิก popup: เลื่อนไปที่ alarm นั้นในรายการทางขวา (กด "ส่งให้ AI" ต่อได้) */
+  function showInList(t: ToastAlarm) {
     const a = sim.alarms.find((x) => `${gen}-${x.id}` === t.id);
-    if (a?.dbId) {
-      window.open(`/?${ALARM_PARAM}=${encodeURIComponent(a.dbId)}`, DASHBOARD_TAB);
-    } else if (a && (a.push === "pending" || a.push === "sending")) {
-      // ยังส่งไม่เสร็จ → เปิด Dashboard ไว้ก่อน alarm จะขึ้นในรอบอัปเดตถัดไป
-      window.open("/", DASHBOARD_TAB);
-    } else if (a) {
-      // ไม่ได้ส่ง / ส่งไม่สำเร็จ → ไปที่รายการ alarm ล่าสุดในหน้านี้
+    if (!a) return;
+    const older = sim.alarms.length - sim.alarms.indexOf(a) > LIST_RECENT;
+    if (older) setShowAll(true);
+    // รอให้รายการแสดงครบก่อน (กรณีเพิ่งเปิด "แสดงทั้งหมด")
+    window.setTimeout(() => {
       const el = document.getElementById(`sld-feed-${a.id}`);
       el?.scrollIntoView({ block: "center", behavior: "smooth" });
       el?.classList.add("feed-flash");
       window.setTimeout(() => el?.classList.remove("feed-flash"), 1600);
-    }
+    }, older ? 50 : 0);
   }
 
-  const onToggle = running ? null : (sw: SwId) => dispatch({ type: "toggle", sw, ts: Date.now(), send });
+  const execute = (sw: SwId) => dispatch({ type: "toggle", sw, ts: Date.now() });
   const lastStep = runner && runner.next > 0 ? runner.scenario.steps[runner.next - 1] : null;
 
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_23rem] 2xl:grid-cols-[minmax(0,1fr)_26rem]">
       <NewAlarmToast
         alarms={toast.fresh}
-        onSelect={openInDashboard}
-        selectHint={send ? "คลิกเพื่อเปิด alarm ใน Dashboard (แท็บแยก)" : "คลิกเพื่อดูในรายการ alarm ล่าสุด"}
+        showSeverity={false}
+        onSelect={showInList}
+        selectHint="คลิกเพื่อดูในรายการ alarm ทางขวา แล้วกด “ส่งให้ AI” เพื่อให้ Make + AI วิเคราะห์"
       />
 
-      {/* ---------- ซ้าย: แผนภาพ (ตรึงไว้ ไม่เลื่อนตามหน้า) ---------- */}
+      {/* ---------- ซ้าย: หน้าจอ HMI (ตรึงไว้ ไม่เลื่อนตามหน้า) ---------- */}
       <section
         aria-labelledby="sld-h"
-        className="glass sticky top-16 z-10 flex h-[52dvh] flex-col rounded-xl p-3 sm:p-4 lg:h-[calc(100dvh-5rem)]"
+        className="sticky top-16 z-10 flex h-[56dvh] flex-col overflow-hidden rounded-xl font-mono text-slate-200 shadow-[0_0_0_1px_rgb(0_0_0/0.5),0_18px_40px_-20px_rgb(15_23_42/0.6)] lg:h-[calc(100dvh-5rem)]"
+        style={{ background: HMI_COLOR.bg }}
       >
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 id="sld-h" className="mr-auto text-sm font-semibold text-slate-900">
-            สถานี {SUB} · Breaker-and-a-half (1 Bay, 2 Bus)
+        {/* แถบหัวจอ */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-700/80 bg-[#121a24] px-3 py-1.5 text-[11px]">
+          <h2 id="sld-h" className="mr-auto text-[12px] font-semibold tracking-wide text-white">
+            {SUB} SUBSTATION · 115 kV DIAMETER 1
           </h2>
-          <StatusChips live={live} />
+          <span className="inline-flex items-center gap-1.5 text-slate-300">
+            <span aria-hidden className="h-2 w-2 rounded-full bg-emerald-500" />
+            RTU ONLINE
+          </span>
+          <span className="hidden text-slate-400 sm:inline">REMOTE</span>
+          <time className="text-slate-200 tnum" suppressHydrationWarning>
+            {now === null ? "--:--:--" : CLOCK_FMT.format(now)}
+          </time>
+          <button
+            type="button"
+            onClick={() => dispatch({ type: "ack" })}
+            disabled={unacked === 0}
+            aria-label={`Acknowledge ทั้งหมด (${unacked} รายการ)`}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold tracking-wide transition-colors duration-150 disabled:cursor-default ${
+              unacked > 0 ? "bg-red-600 text-white motion-safe:animate-pulse hover:bg-red-500" : "bg-slate-700/60 text-slate-400"
+            }`}
+          >
+            <BellRing aria-hidden className="h-3 w-3" />
+            ACK{unacked > 0 && ` (${unacked})`}
+          </button>
         </div>
 
-        <div aria-live="polite" className="mt-2 min-h-10 rounded-lg bg-white/70 px-3 py-2 text-[13px] leading-snug text-slate-800 ring-1 ring-slate-200/80 ring-inset">
+        {/* คำบรรยายเหตุการณ์ (สำหรับผู้ชมการสาธิต) */}
+        <div aria-live="polite" className="min-h-9 border-b border-slate-800 px-3 py-1.5 font-sans text-[12.5px] leading-snug text-slate-300">
           {lastStep ? (
             <p className="flex gap-1.5">
-              <ChevronRight aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-steel-600" />
+              <ChevronRight aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
               <span>
-                <span className="mr-2 font-mono text-xs text-slate-500 tnum">t = {formatOffset(lastStep.at)}</span>
+                <span className="mr-2 font-mono text-[11px] text-amber-300 tnum">t = {formatOffset(lastStep.at)}</span>
                 {lastStep.note}
               </span>
             </p>
           ) : (
-            <p className="text-slate-600">
+            <p className="text-slate-400">
               {runner
                 ? "กำลังเริ่ม…"
-                : "สภาพปกติ: ทุก CB และ DS ปิด LINE NO.1 และ TR1 รับไฟจากทั้ง BUS 1 และ BUS 2 — เลือกเหตุการณ์ทางขวา หรือคลิก CB / DS เพื่อสั่งงานเอง"}
+                : "สภาพปกติ: ทุก CB และ DS ปิด — เลือกเหตุการณ์ทางขวา, คลิก CB / DS เพื่อสั่งงาน (CLOSE CB จะแสดง Check Sync) หรือคลิกบัส / สาย LINE เพื่อตั้งค่ามีไฟ-ไม่มีไฟและแรงดัน"}
             </p>
           )}
         </div>
 
-        <div className="mt-1 min-h-0 flex-1">
-          <SingleLineDiagram state={sim} live={live} onToggle={onToggle} />
+        <div className="relative min-h-0 flex-1 px-1">
+          <SingleLineDiagram
+            state={sim}
+            live={live}
+            meas={meas}
+            flash={flashSet}
+            selected={selected?.kind === "sw" ? selected.id : null}
+            onSelect={(id) => setSelected((cur) => (cur?.kind === "sw" && cur.id === id ? null : { kind: "sw", id }))}
+            selectedSource={selected?.kind === "src" ? selected.id : null}
+            onSelectSource={(id) => setSelected((cur) => (cur?.kind === "src" && cur.id === id ? null : { kind: "src", id }))}
+          />
+          {selected && (
+            <div className="absolute bottom-2 left-2 max-h-full overflow-y-auto">
+              {selected.kind === "sw" ? (
+                <Faceplate
+                  key={selected.id}
+                  sw={selected.id}
+                  sim={sim}
+                  now={now}
+                  disabled={running}
+                  onExecute={() => execute(selected.id)}
+                  onClose={() => setSelected(null)}
+                />
+              ) : (
+                <SourceFaceplate
+                  key={selected.id}
+                  src={selected.id}
+                  sim={sim}
+                  now={now}
+                  disabled={running}
+                  onSet={(v) => dispatch({ type: "source", src: selected.id, live: v, ts: Date.now() })}
+                  onRemote={(angle, slip) => dispatch({ type: "remote", angle, slip, ts: Date.now() })}
+                  onVoltage={(kv) => dispatch({ type: "kv", src: selected.id, kv, ts: Date.now() })}
+                  onClose={() => setSelected(null)}
+                />
+              )}
+            </div>
+          )}
         </div>
-        <Legend interactive={!running} />
+
+        {/* alarm line: แสดงเฉพาะรายการล่าสุด 1 บรรทัด */}
+        <ol aria-label="alarm ล่าสุดบนหน้าจอ HMI" className="hidden border-t border-slate-700/80 bg-[#070a0e] text-[11px] sm:block">
+          {sim.alarms.length === 0 ? (
+            <li className="px-3 py-1 text-slate-500">NO ALARMS</li>
+          ) : (
+            sim.alarms
+              .slice(-1)
+              .map((a) => {
+                const isNew = a.id > ackedUpTo;
+                return (
+                  <li key={a.id}>
+                    <button
+                      type="button"
+                      onClick={() => showInList({ id: `${gen}-${a.id}`, point: a.point, sub: SUB, severity: null })}
+                      className="flex w-full items-center gap-3 px-3 py-0.5 text-left hover:bg-slate-800/70"
+                    >
+                      <span aria-hidden className={`h-1.5 w-1.5 shrink-0 rounded-full ${isNew ? "bg-amber-400 hmi-dot-blink" : "bg-slate-600"}`} />
+                      <span className="text-slate-400 tnum">{formatSoe(a.ts)}</span>
+                      <span className="text-slate-500">{SUB}</span>
+                      <span className={`min-w-0 flex-1 truncate ${isNew ? "text-white" : "text-slate-400"}`}>{a.point}</span>
+                      <span className="text-slate-500">{a.point_type}</span>
+                      <span className="w-14 text-right text-slate-300 tnum">{a.value}</span>
+                      {isNew && <span className="sr-only">ยังไม่ ACK</span>}
+                    </button>
+                  </li>
+                );
+              })
+          )}
+        </ol>
+        <Legend />
       </section>
 
-      {/* ---------- ขวา: เลือกเหตุการณ์ / ควบคุม / ส่ง Dashboard ---------- */}
+      {/* ---------- ขวา: เลือกเหตุการณ์ / ควบคุม / รายการ alarm ---------- */}
       <div className="min-w-0 space-y-4">
         <section aria-labelledby="sc-title" className="glass rounded-xl p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -345,114 +438,110 @@ export function BreakerAndHalfDemo() {
           )}
         </section>
 
-        <DashboardPanel
-          alarms={sim.alarms}
-          send={send}
-          onSendChange={setSend}
-          error={sendError}
-        />
+        <AlarmPanel alarms={sim.alarms} showAll={showAll} onShowAllChange={setShowAll} />
       </div>
     </div>
   );
 }
 
-/* ---------- ส่ง alarm ไป Dashboard ---------- */
+/* ---------- รายการ alarm (ข้อมูลดิบ ยังไม่วิเคราะห์) ---------- */
 
-function DashboardPanel({
+const LIST_RECENT = 8;
+
+function AlarmPanel({
   alarms,
-  send,
-  onSendChange,
-  error,
+  showAll,
+  onShowAllChange,
 }: {
   alarms: SimAlarm[];
-  send: boolean;
-  onSendChange: (v: boolean) => void;
-  error: string | null;
+  showAll: boolean;
+  onShowAllChange: (v: boolean) => void;
 }) {
   const [confirm, setConfirm] = useState(false);
   const [clearMsg, setClearMsg] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
-  const sent = alarms.filter((a) => a.push === "sent").length;
-  const recent = alarms.slice(-8).reverse();
+  const rows = (showAll ? alarms : alarms.slice(-LIST_RECENT)).slice().reverse();
 
   function clear() {
     startTransition(async () => {
       const res = await clearSldAlarmsAction();
       setConfirm(false);
-      setClearMsg(res.ok ? `ลบ alarm จำลองออกจาก Dashboard แล้ว ${res.count} รายการ` : res.error);
+      setClearMsg(res.ok ? `ลบแล้ว ${res.count} รายการ` : res.error);
     });
   }
 
   return (
-    <section aria-labelledby="dash-h" className="glass rounded-xl p-4">
+    <section aria-labelledby="alarm-h" className="glass rounded-xl p-4">
       <div className="flex items-center gap-2">
-        <h2 id="dash-h" className="mr-auto text-sm font-semibold text-slate-900">Alarm → Dashboard</h2>
+        <h2 id="alarm-h" className="mr-auto text-sm font-semibold text-slate-900">
+          รายการ Alarm
+          <span className="ml-2 font-normal text-slate-600 tnum">{alarms.length} รายการ</span>
+        </h2>
         <Link
           href="/"
           className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-steel-700 hover:bg-white"
         >
-          เปิด Dashboard
+          Dashboard
           <ArrowUpRight aria-hidden className="h-3.5 w-3.5" />
         </Link>
       </div>
-
-      <label className="mt-2 flex cursor-pointer items-start gap-2 text-[13px] text-slate-800">
-        <input
-          type="checkbox"
-          checked={send}
-          onChange={(e) => onSendChange(e.target.checked)}
-          className="mt-1 h-4 w-4 accent-steel-700"
-        />
-        <span>
-          ส่ง alarm ที่เกิดขึ้นไปแสดงใน Dashboard
-          <span className="block text-xs text-slate-600">
-            บันทึกพร้อมผลวิเคราะห์ทันที (ai_model = simulated-sld) ไม่เรียก Make / AI และไม่ส่ง Gmail / LINE
-          </span>
-        </span>
-      </label>
-
-      <p className="mt-2 text-xs text-slate-600 tnum">
-        ส่งแล้วในรอบนี้ {sent} / {alarms.length} รายการ
+      <p className="mt-1 text-xs leading-snug text-slate-600">
+        ข้อมูลดิบจากอุปกรณ์ ยังไม่ผ่านการวิเคราะห์ — เลือก alarm ที่สนใจแล้วกด <span className="font-medium">“ส่งให้ AI”</span>{" "}
+        ระบบจะเติมข้อมูลในฟอร์มหน้าทดสอบ (แท็บแยก) ให้ตรวจและกดยืนยันส่งเข้า Make เอง ระดับความรุนแรงและคำแนะนำมาจาก AI
       </p>
 
-      {error && (
-        <p role="alert" className="mt-2 flex gap-1.5 rounded-md bg-red-50 px-2.5 py-2 text-xs text-red-900 ring-1 ring-red-200 ring-inset">
-          <CircleAlert aria-hidden className="mt-px h-3.5 w-3.5 shrink-0 text-red-700" />
-          {error}
+      {rows.length === 0 ? (
+        <p className="mt-3 rounded-lg bg-white/70 px-3 py-6 text-center text-sm text-slate-600 ring-1 ring-slate-200/80 ring-inset">
+          ยังไม่มี alarm — เลือกเหตุการณ์ด้านบน หรือคลิก CB / DS บนแผนภาพ
         </p>
-      )}
-
-      {recent.length > 0 && (
-        <ol aria-label="alarm ล่าสุด (ใหม่สุดอยู่บน)" className="mt-3 divide-y divide-slate-200/70 rounded-lg bg-white/70 ring-1 ring-slate-200/80 ring-inset">
-          {recent.map((a) => (
-            <li key={a.id} id={`sld-feed-${a.id}`} className="flex items-start gap-2 px-2.5 py-1.5 transition-colors duration-300">
-              <PushIcon status={a.push} />
+      ) : (
+        <ol
+          aria-label="alarm ล่าสุด (ใหม่สุดอยู่บน)"
+          className="mt-3 max-h-[28rem] divide-y divide-slate-200/70 overflow-y-auto rounded-lg bg-white/70 ring-1 ring-slate-200/80 ring-inset"
+        >
+          {rows.map((a) => (
+            <li key={a.id} id={`sld-feed-${a.id}`} className="flex items-start gap-2 px-2.5 py-2 transition-colors duration-300">
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <SeverityBadge severity={a.severity} />
-                  <span className="font-mono text-[11px] text-slate-500 tnum">{formatSoe(a.ts)}</span>
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                  <span className="font-mono tnum">{formatSoe(a.ts)}</span>
+                  <span className="rounded bg-slate-900/[0.06] px-1 font-mono font-medium text-slate-700">{a.point_type}</span>
                 </div>
-                {a.dbId ? (
-                  <a
-                    href={`/?${ALARM_PARAM}=${encodeURIComponent(a.dbId)}`}
-                    target={DASHBOARD_TAB}
-                    title={`${a.point} — เปิดใน Dashboard`}
-                    className="mt-0.5 block truncate font-mono text-xs text-slate-900 underline decoration-slate-300 underline-offset-2 hover:text-steel-700 hover:decoration-steel-500"
-                  >
-                    {a.point}
-                  </a>
-                ) : (
-                  <p className="mt-0.5 truncate font-mono text-xs text-slate-900" title={a.point}>
-                    {a.point}
-                  </p>
-                )}
+                <p className="mt-0.5 truncate font-mono text-xs font-medium text-slate-900" title={a.point}>
+                  {a.point}
+                </p>
+                <p className="mt-0.5 font-mono text-[11px] text-slate-600 tnum">{formatValue(a)}</p>
+                {a.origin && <p className="mt-0.5 truncate text-[11px] text-slate-500" title={a.origin}>{a.origin}</p>}
               </div>
+              <button
+                type="button"
+                onClick={() => sendToAiForm(a)}
+                title="เติมข้อมูล alarm นี้ในฟอร์มหน้าทดสอบ เพื่อส่งให้ Make + AI วิเคราะห์ (ยังไม่ส่งจนกว่าจะกดยืนยัน)"
+                aria-label={`ส่ง ${a.point} ให้ AI วิเคราะห์ (เปิดฟอร์มหน้าทดสอบ)`}
+                className="touch-target inline-flex shrink-0 items-center gap-1 self-center rounded-md px-1.5 py-1 text-[11px] font-medium text-steel-700 transition-colors duration-150 hover:bg-steel-50"
+              >
+                <Sparkles aria-hidden className="h-3.5 w-3.5" />
+                ส่งให้ AI
+              </button>
             </li>
           ))}
         </ol>
       )}
+      {alarms.length > LIST_RECENT && (
+        <button
+          type="button"
+          onClick={() => onShowAllChange(!showAll)}
+          className="mt-1.5 text-xs font-medium text-steel-700 hover:underline"
+        >
+          {showAll ? `แสดงเฉพาะ ${LIST_RECENT} รายการล่าสุด` : `แสดงทั้งหมด (${alarms.length})`}
+        </button>
+      )}
+      {alarms.length > 0 && (
+        <p className="mt-2 text-[11px] leading-snug text-slate-500">
+          การส่งแต่ละครั้งเสีย credit ของ Make / token ของ AI และถ้าผลเป็น CRITICAL จะส่ง Gmail / LINE จริง
+        </p>
+      )}
 
-      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-200/80 pt-3">
+      <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-slate-200/80 pt-3">
         <button
           type="button"
           onClick={() => {
@@ -462,14 +551,14 @@ function DashboardPanel({
           className="touch-target inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-red-700 transition-colors duration-150 hover:bg-red-50"
         >
           <Trash2 aria-hidden className="h-3.5 w-3.5" />
-          ลบ alarm จำลองออกจาก Dashboard
+          ลบ alarm จำลองเวอร์ชันก่อนออกจาก Dashboard
         </button>
         {clearMsg && <p role="status" className="text-xs text-slate-700">{clearMsg}</p>}
       </div>
 
       <ConfirmDialog
         open={confirm}
-        title="ลบ alarm จำลองออกจาก Dashboard?"
+        title="ลบ alarm จำลองเวอร์ชันก่อน?"
         confirmLabel="ลบทั้งหมด"
         tone="danger"
         pending={pending}
@@ -477,27 +566,19 @@ function DashboardPanel({
         onCancel={() => setConfirm(false)}
       >
         <p>
-          ลบทุก alarm ที่ส่งจากหน้าจำลองนี้ (ai_model = simulated-sld) ของผู้ใช้ทุกคน — alarm จริงและ alarm จากหน้าทดสอบไม่ถูกลบ
+          ลบ alarm ที่หน้าจำลองเวอร์ชันก่อนบันทึกเข้า Dashboard พร้อมผลที่กำหนดไว้เอง (ai_model = simulated-sld) ของผู้ใช้ทุกคน
+          — alarm ที่ส่งผ่านหน้าทดสอบและ alarm จริงไม่ถูกลบ
         </p>
       </ConfirmDialog>
     </section>
   );
 }
 
-function PushIcon({ status }: { status: PushStatus }) {
-  const cls = "mt-0.5 h-4 w-4 shrink-0";
-  switch (status) {
-    case "sent":
-      return <CircleCheck role="img" aria-label="ส่งไป Dashboard แล้ว" className={`${cls} text-emerald-600`} strokeWidth={1.75} />;
-    case "failed":
-      return <CircleAlert role="img" aria-label="ส่งไม่สำเร็จ" className={`${cls} text-red-600`} strokeWidth={1.75} />;
-    case "off":
-      return <CircleSlash role="img" aria-label="ไม่ได้ส่ง (ปิดการส่งไว้)" className={`${cls} text-slate-400`} strokeWidth={1.75} />;
-    default:
-      return (
-        <LoaderCircle role="img" aria-label="กำลังส่ง" className={`${cls} text-slate-500 motion-safe:animate-spin`} strokeWidth={1.75} />
-      );
-  }
+function formatValue(a: SimAlarm) {
+  const v = `value ${a.value}`;
+  if (a.point_type !== "AI") return v;
+  const th = [a.low_th != null && `L ${a.low_th}`, a.high_th != null && `H ${a.high_th}`].filter(Boolean).join(" / ");
+  return th ? `${v} · ${th}` : v;
 }
 
 /* ---------- ส่วนประกอบย่อย ---------- */
@@ -514,68 +595,38 @@ function ControlButton({ onClick, children }: { onClick: () => void; children: R
   );
 }
 
-const STATUS: { node: NodeId; label: string }[] = [
-  { node: "BUS1", label: "BUS 1" },
-  { node: "BUS2", label: "BUS 2" },
-  { node: "LINE1", label: "LINE NO.1" },
-  { node: "TR1HV", label: "TR1" },
-  { node: "LV22", label: "22 kV" },
-];
-
-function StatusChips({ live }: { live: Set<NodeId> }) {
-  return (
-    <ul aria-label="สถานะการจ่ายไฟ" className="flex flex-wrap gap-1.5">
-      {STATUS.map(({ node, label }) => {
-        const on = live.has(node);
-        return (
-          <li
-            key={node}
-            className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${
-              on ? "bg-steel-50 text-steel-800 ring-steel-200" : "bg-slate-100 text-slate-600 ring-slate-300"
-            }`}
-          >
-            <span aria-hidden className="h-1.5 w-1.5 rounded-full" style={{ background: on ? SLD_COLOR.live : SLD_COLOR.dead }} />
-            {label}
-            <span className="sr-only">{on ? "มีไฟ" : "ไม่มีไฟ"}</span>
-            <span aria-hidden className="text-[10px] font-normal opacity-80">{on ? "มีไฟ" : "ดับ"}</span>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-function Legend({ interactive }: { interactive: boolean }) {
+function Legend() {
   const item = (swatch: ReactNode, text: string) => (
     <li className="inline-flex items-center gap-1.5">
       {swatch}
       {text}
     </li>
   );
-  const line = (c: string) => <span aria-hidden className="h-[3px] w-5 rounded" style={{ background: c }} />;
-  const box = (c: string, t: string) => (
-    <span aria-hidden className="grid h-4 w-4 place-items-center rounded-[3px] text-[9px] font-semibold text-white" style={{ background: c }}>
-      {t}
-    </span>
-  );
+  const line = (c: string) => <span aria-hidden className="h-[3px] w-5" style={{ background: c }} />;
+  const box = (c: string) => <span aria-hidden className="h-3 w-3" style={{ background: c }} />;
   return (
-    <div className="mt-1 border-t border-slate-200/80 pt-2 text-[11px] text-slate-600">
-      <ul className="flex flex-wrap gap-x-4 gap-y-1">
-        {item(line(SLD_COLOR.live), "มีไฟ")}
-        {item(line(SLD_COLOR.dead), "ไม่มีไฟ")}
-        {item(line(SLD_COLOR.hot), "มีกระแส fault")}
-        {item(box(SLD_COLOR.closed, "C"), "CB ปิด")}
-        {item(box(SLD_COLOR.open, "O"), "CB เปิด")}
-        {item(<span aria-hidden className="h-4 w-4 rounded-[3px] border-[3px] border-violet-600" />, "CB ถูกล็อก")}
-      </ul>
-      <p className="mt-1 hidden sm:block">
-        {interactive
-          ? "คลิก CB / DS เพื่อสั่งเปิด-ปิด (DS มี interlock: ต้องเปิด CB ที่เกี่ยวข้องก่อน)"
-          : "ระหว่างเล่นเหตุการณ์ สั่งงานอุปกรณ์บนแผนภาพไม่ได้"}
-      </p>
-    </div>
+    <ul className="hidden flex-wrap gap-x-3.5 gap-y-0.5 border-t border-slate-800 px-3 py-1.5 font-sans text-[10.5px] text-slate-400 sm:flex">
+      {item(line(HMI_COLOR.kv115), "มีไฟ")}
+      {item(line(HMI_COLOR.dead), "ไม่มีไฟ")}
+      {item(<span aria-hidden className="h-[3px] w-5 bg-white hmi-dot-blink" />, "fault")}
+      {item(<span aria-hidden className="h-3 w-3 ring-1 ring-slate-100" style={{ background: HMI_COLOR.closed }} />, "CB ปิด")}
+      {item(box(HMI_COLOR.open), "CB/DS เปิด")}
+      {item(<span aria-hidden className="grid h-3 w-3 place-items-center rounded-sm bg-amber-500 text-[8px] font-bold text-black">L</span>, "ล็อก")}
+      {item(<span aria-hidden className="h-3 w-3 bg-slate-300 hmi-dot-blink" />, "เปลี่ยนสถานะ ยังไม่ ACK")}
+    </ul>
   );
 }
+
+const CLOCK_FMT = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Bangkok",
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
 
 const SOE_FMT = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Asia/Bangkok",

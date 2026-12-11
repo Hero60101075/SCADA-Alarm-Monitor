@@ -148,6 +148,16 @@ body {
   animation: toast-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* จุดกะพริบบนหน้าจอ HMI (/sld) — alarm / สถานะที่ยังไม่ ACK */
+@keyframes hmi-dot-blink {
+  50% {
+    opacity: 0.2;
+  }
+}
+.hmi-dot-blink {
+  animation: hmi-dot-blink 0.9s steps(2, jump-none) infinite;
+}
+
 /* รายการ alarm ในหน้า /sld ที่ถูกเลือกจาก popup */
 .feed-flash {
   background-color: #fef3c7; /* amber-100 */

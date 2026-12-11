@@ -1,6 +1,6 @@
 import "server-only";
 import { PRESETS } from "./presets";
-import type { AlarmRow, NewScadaEvent, Severity, SimulatedAlarm } from "./types";
+import type { AlarmRow, NewScadaEvent, Severity } from "./types";
 import { maskEmail, maskLineUserId } from "./mask";
 import type { MaskedRecipients } from "./types";
 
@@ -174,28 +174,6 @@ export function mockInsert(e: NewScadaEvent): string {
     received_at: new Date(now).toISOString(),
     analyzeAt: now + 5_000 + Math.floor(Math.random() * 6_000),
     analysis: null,
-  });
-  return id;
-}
-
-/** เพิ่มแถวที่ "วิเคราะห์เสร็จแล้ว" (alarm จำลองจากหน้า /sld) */
-export function mockInsertAnalyzed(r: SimulatedAlarm, aiModel: string): string {
-  const id = crypto.randomUUID();
-  const at = Date.parse(r.created_at);
-  state().rows.unshift({
-    event_time: r.event_time,
-    sub: r.sub,
-    point: r.point,
-    point_type: r.point_type,
-    value: r.value,
-    low_th: r.low_th,
-    high_th: r.high_th,
-    notify_email: null,
-    notify_line_user_id: null,
-    id,
-    received_at: r.created_at,
-    analyzeAt: at,
-    analysis: { caption: r.caption, severity: r.severity, recommended_action: r.recommended_action, ai_model: aiModel },
   });
   return id;
 }
